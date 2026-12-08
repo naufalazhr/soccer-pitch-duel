@@ -3,7 +3,6 @@
 // produces the same frame. The pilot chases the ball, dribbles toward the away goal and shoots
 // from inside the box; for full time it scores twice, then plays the ball back to concede one.
 import { MATCH_SECONDS, PITCH, SHOT, STEP } from './config.js';
-import { makeRng } from './random.js';
 import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 
 const HUMAN = 1;
@@ -69,34 +68,67 @@ function makePilot(state) {
   };
 }
 
-export function stageShot(name, world) {
-  world.reset();
+const AWAY_BOX_LEFT = PITCH.x + PITCH.width - PITCH.width * 0.135;
+const AWAY_BOX_TOP = CENTRE_Y - PITCH.goalHeight;
+const AWAY_BOX_BOTTOM = CENTRE_Y + PITCH.goalHeight;
+
+function inAwayBox(state) {
+  const ball = state.ball;
+  return ball.x > AWAY_BOX_LEFT + 46
+    && ball.x < PITCH.x + PITCH.width - 40
+    && ball.y > AWAY_BOX_TOP
+    && ball.y < AWAY_BOX_BOTTOM;
+}
+
+function driveAt(state, aimX, central) {
+  const player = state.players[HUMAN];
+  const target = seek(state, aimX, central);
+  return {
+    up: target.y < player.y - 4, down: target.y > player.y + 4,
+    left: target.x < player.x - 4, right: target.x > player.x + 4,
+    sprint: target.toBall > 130, shootHeld: false, shootClicked: false, passClicked: false,
+    mouse: { x: aimX, y: CENTRE_Y },
+  };
+}
+
+function stageStart(world) {
+  for (let i = 0; i < 90; i += 1) world.step(STEP, IDLE);
+  return { screen: SCREEN_TITLE, message: null };
+}
+
+function stagePlay(world) {
   const state = world.state;
-  if (name !== 'play' && name !== 'end') {
-    for (let i = 0; i < 90; i += 1) world.step(STEP, IDLE);
-    return { screen: SCREEN_TITLE, message: null };
+  const maxSteps = Math.round(45 / STEP);
+  for (let i = 0; i < maxSteps && !state.over && !inAwayBox(state); i += 1) {
+    world.step(STEP, driveAt(state, AWAY_GOAL.x, true));
   }
+  const holdSteps = Math.max(1, Math.round(0.3 * SHOT.charge / STEP));
+  for (let i = 0; i < holdSteps && !state.over; i += 1) {
+    world.step(STEP, { ...IDLE, shootHeld: true, mouse: { x: AWAY_GOAL.x, y: CENTRE_Y } });
+  }
+  state.charge = 0.55;
+  return { screen: SCREEN_PLAY, message: null };
+}
+
+function stageGoal(world) {
+  const state = world.state;
   const pilot = makePilot(state);
-  if (name === 'play') {
-    const cap = 30 + makeRng(world.seed)() * 5;
-    let message = null;
-    for (let i = 0; i < 40 / STEP; i += 1) {
-      world.step(STEP, pilot('attack'));
-      if (state.t >= 20) {
-        const fresh = state.events.filter((event) => state.t - event.t < 1e-9);
-        const goal = fresh.find((event) => event.type === 'goal' && event.team === 'home');
-        const shot = fresh.find((event) => event.type === 'shot' && event.team === 'home');
-        if (goal) { message = { text: 'GOAL!', team: 'home', t: goal.t, type: 'goal' }; break; }
-        if (shot && state.players[HUMAN].x > SHOOT_X) {
-          const save = fresh.find((event) => event.type === 'save' && event.team === 'away');
-          message = save ? { text: 'SAVE!', team: 'away', t: save.t, type: 'save' } : { text: 'SHOT!', team: 'home', t: shot.t, type: 'shot' };
-          break;
-        }
-      }
-      if (state.t >= cap) break;
+  const maxSteps = Math.round((MATCH_SECONDS + 10) / STEP);
+  let message = null;
+  for (let i = 0; i < maxSteps && !state.over; i += 1) {
+    world.step(STEP, pilot('attack'));
+    const goal = state.events.find((event) => event.type === 'goal');
+    if (goal) {
+      message = { text: 'GOAL!', team: goal.team, t: goal.t, type: 'goal' };
+      break;
     }
-    return { screen: SCREEN_PLAY, message };
   }
+  return { screen: SCREEN_PLAY, message };
+}
+
+function stageEnd(world) {
+  const state = world.state;
+  const pilot = makePilot(state);
   let phase = 'attack';
   for (let i = 0; i < (MATCH_SECONDS + 10) / STEP && !state.over; i += 1) {
     if (phase === 'attack' && state.score.home >= 2) phase = state.score.away >= 1 ? 'idle' : 'concede';
@@ -104,4 +136,14 @@ export function stageShot(name, world) {
     world.step(STEP, pilot(phase));
   }
   return { screen: SCREEN_OVER, message: null };
+}
+
+export function stageShot(name, world) {
+  world.reset();
+  const state = world.state;
+  delete state.charge;
+  if (name === 'play') return stagePlay(world);
+  if (name === 'goal') return stageGoal(world);
+  if (name === 'end') return stageEnd(world);
+  return stageStart(world);
 }

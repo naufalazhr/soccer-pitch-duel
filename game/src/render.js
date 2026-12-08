@@ -1,6 +1,6 @@
 // All drawing for the match: flat vector shapes, system sans-serif, no images. The canvas is
 // drawn in 1280x720 logical coordinates; main.js owns the DPR transform and the CSS letterbox.
-import { COLORS, FIELD, FONT, PITCH, TEAMS } from './config.js';
+import { COLORS, FIELD, FONT, PITCH, SHOT, TEAMS } from './config.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -32,6 +32,107 @@ function wedge(ctx, x, y, angle, r, color) { ctx.save(); ctx.translate(x + Math.
 function tint(hex, amount) { const n = Number.parseInt(hex.slice(1), 16); const mix = (c) => Math.round(c + (255 - c) * amount); return `rgb(${mix((n >> 16) & 255)},${mix((n >> 8) & 255)},${mix(n & 255)})`; }
 function pentagon(ctx, x, y, r) { ctx.beginPath(); for (let i = 0; i < 5; i += 1) { const a = -Math.PI / 2 + (i * TAU) / 5; const px = x + Math.cos(a) * r; const py = y + Math.sin(a) * r; if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); } ctx.closePath(); ctx.fill(); }
 function ballGlyph(ctx, x, y, r) { disc(ctx, x, y, r, COLORS.ball); ring(ctx, x, y, r, '#c9cfd8', 1.5); ctx.fillStyle = '#2b2f38'; pentagon(ctx, x, y, r * 0.42); for (let i = 0; i < 5; i += 1) { const a = -Math.PI / 2 + (i * TAU) / 5; pentagon(ctx, x + Math.cos(a) * r * 0.72, y + Math.sin(a) * r * 0.72, r * 0.17); } }
+
+function hoarding(ctx, x, y, w, h, angle) {
+  fillRect(ctx, x, y, w, h, '#07120c');
+  ctx.save();
+  ctx.strokeStyle = 'rgba(245,248,255,0.14)';
+  ctx.lineWidth = 1;
+  box(ctx, x + 0.5, y + 0.5, w - 1, h - 1);
+  ctx.translate(x + w / 2, y + h / 2);
+  ctx.rotate(angle);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `800 13px ${FONT}`;
+  ctx.fillStyle = TEAMS.home.shirt;
+  ctx.fillText('PITCH', 0, -9);
+  ctx.fillStyle = TEAMS.away.shirt;
+  ctx.fillText('DUEL', 0, 9);
+  ctx.restore();
+}
+
+function drawStands(ctx) {
+  const terrace = '#0a1510';
+  const left = PITCH.x;
+  const top = PITCH.y;
+  const right = PITCH.x + PITCH.width;
+  const bottom = PITCH.y + PITCH.height;
+  fillRect(ctx, 0, 0, FIELD.width, top, terrace);
+  fillRect(ctx, 0, bottom, FIELD.width, FIELD.height - bottom, terrace);
+  fillRect(ctx, 0, top, left, PITCH.height, terrace);
+  fillRect(ctx, right, top, FIELD.width - right, PITCH.height, terrace);
+  const crowd = [TEAMS.home.shirt, TEAMS.away.shirt, COLORS.line];
+  const dot = (x, y, i) => disc(ctx, x, y, 2.4, crowd[i % crowd.length]);
+  const gap = 26;
+  for (let x = 14; x < FIELD.width; x += gap) {
+    const i = Math.round(x / gap);
+    dot(x, top - 27, i);
+    dot(x, top - 13, i + 1);
+    dot(x, bottom + 13, i + 1);
+    dot(x, bottom + 27, i);
+  }
+  for (let y = top + 14; y < bottom; y += gap) {
+    const i = Math.round(y / gap);
+    dot(left - 27, y, i);
+    dot(left - 13, y, i + 1);
+    dot(right + 13, y, i + 1);
+    dot(right + 27, y, i);
+  }
+  const hx = 6;
+  const hw = 26;
+  const hy = CY - GOAL_HALF;
+  const hh = PITCH.goalHeight;
+  hoarding(ctx, hx, hy, hw, hh, -Math.PI / 2);
+  hoarding(ctx, FIELD.width - hx - hw, hy, hw, hh, Math.PI / 2);
+}
+
+let pointerDownSince = 0;
+let pointerWasDown = false;
+
+function shotCharge(world, state, ui) {
+  const clamp01 = (value) => (value < 0 ? 0 : value > 1 ? 1 : value);
+  if (world && typeof world.charge === 'number') return clamp01(world.charge);
+  if (state && typeof state.charge === 'number') return clamp01(state.charge);
+  if (ui && typeof ui.charge === 'number') return clamp01(ui.charge);
+  const down = !!(ui && ui.pointer && ui.pointer.down);
+  const now = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+  if (down && !pointerWasDown) pointerDownSince = now;
+  pointerWasDown = down;
+  if (!down) return 0;
+  return Math.min(1, (now - pointerDownSince) / 1000 / SHOT.charge);
+}
+
+function drawPowerArc(ctx, player, charge) {
+  if (!player || charge <= 0.02) return;
+  const r = player.r + 13;
+  const start = -Math.PI * 0.82;
+  const end = -Math.PI * 0.18;
+  const color = charge > 0.85 ? '#ff5a3b' : charge > 0.5 ? '#ffd23b' : '#9cffb0';
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = 'rgba(6,12,8,0.55)';
+  ctx.beginPath();
+  ctx.arc(player.x, player.y, r, start, end);
+  ctx.stroke();
+  ctx.strokeStyle = color;
+  ctx.beginPath();
+  ctx.arc(player.x, player.y, r, start, start + (end - start) * charge);
+  ctx.stroke();
+  const tip = start + (end - start) * charge;
+  disc(ctx, player.x + Math.cos(tip) * r, player.y + Math.sin(tip) * r, 3.2, color);
+  ctx.restore();
+}
+
+function drawIdent(ctx) {
+  ctx.save();
+  ctx.font = `700 11px ${FONT}`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = 'rgba(245,248,255,0.34)';
+  ctx.fillText('PITCH DUEL — ARCADE SOCCER', FIELD.width - 18, FIELD.height - 14);
+  ctx.restore();
+}
 
 function drawPitch(ctx) {
   fillRect(ctx, 0, 0, FIELD.width, FIELD.height, '#0d3320');
@@ -166,16 +267,31 @@ function drawFlash(ctx, state, message) {
   const life = type === 'goal' ? 2 : 1.2;
   if (age < 0 || age > life) return;
   const color = flash.team && TEAMS[flash.team] ? TEAMS[flash.team].shirt : COLORS.ui;
+  const fade = Math.max(0, 1 - age / life);
+  const cy = PITCH.y + 74;
   ctx.save();
-  ctx.globalAlpha = Math.max(0, 1 - age / life);
+  if (type === 'goal') {
+    ctx.globalAlpha = fade * 0.55;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    const spin = state.t * 1.5;
+    for (let i = 0; i < 16; i += 1) {
+      const a = spin + (i * TAU) / 16;
+      const r0 = 74 + (i % 2) * 10;
+      const r1 = 122 + (i % 3) * 16;
+      segment(ctx, CX + Math.cos(a) * r0, cy + Math.sin(a) * r0, CX + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+    }
+  }
+  ctx.globalAlpha = fade;
   ctx.font = `800 54px ${FONT}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.lineWidth = 7;
   ctx.strokeStyle = 'rgba(6,12,8,0.75)';
-  ctx.strokeText(flash.text, CX, PITCH.y + 74);
+  ctx.strokeText(flash.text, CX, cy);
   ctx.fillStyle = color;
-  ctx.fillText(flash.text, CX, PITCH.y + 74);
+  ctx.fillText(flash.text, CX, cy);
   ctx.restore();
 }
 
@@ -210,7 +326,7 @@ function drawFullTime(ctx, state) {
   panel(ctx, x, y, w, h, 24, COLORS.panel, 'rgba(245,248,255,0.18)', 2);
   label(ctx, 'FULL TIME', CX, y + 66, 56, COLORS.ui, 'center', '800');
   label(ctx, `${TEAMS.home.name}  ${state.score.home} - ${state.score.away}  ${TEAMS.away.name}`, CX, y + 150, 28, COLORS.uiMuted, 'center', '600');
-  label(ctx, state.winner ? `${TEAMS[state.winner].name} WIN` : 'HONOURS EVEN', CX, y + 202, 30, state.winner ? tint(TEAMS[state.winner].shirt, 0.35) : AMBER, 'center', '800');
+  label(ctx, state.winner ? `${TEAMS[state.winner].name} WINS` : 'HONOURS EVEN', CX, y + 202, 30, state.winner ? tint(TEAMS[state.winner].shirt, 0.35) : AMBER, 'center', '800');
   label(ctx, 'Press R for a rematch', CX, y + 262, 22, '#ffe14d', 'center', '700');
   ctx.restore();
 }
@@ -218,14 +334,17 @@ function drawFullTime(ctx, state) {
 export function draw(ctx, world, ui = {}) {
   const state = world && world.state ? world.state : world;
   const screen = ui.screen || SCREEN_PLAY;
+  const charge = shotCharge(world, state, ui);
   ctx.save();
   drawPitch(ctx);
+  drawStands(ctx);
   drawGoals(ctx);
   drawPlayers(ctx, state);
+  drawPowerArc(ctx, state.players && state.players[HUMAN], charge);
   drawBall(ctx, state);
   ctx.restore();
-  if (screen === SCREEN_TITLE) { drawTitle(ctx, state); return; }
-  if (screen === SCREEN_OVER) { drawFullTime(ctx, state); return; }
+  if (screen === SCREEN_TITLE) { drawTitle(ctx, state); drawIdent(ctx); return; }
+  if (screen === SCREEN_OVER) { drawFullTime(ctx, state); drawIdent(ctx); return; }
   if (ui.pointer && ui.pointer.inside) {
     ring(ctx, ui.pointer.x, ui.pointer.y, 7, 'rgba(255,225,77,0.8)', 1.5);
     ctx.strokeStyle = 'rgba(255,225,77,0.8)';
@@ -234,4 +353,5 @@ export function draw(ctx, world, ui = {}) {
   }
   drawHud(ctx, state);
   drawFlash(ctx, state, ui.message);
+  drawIdent(ctx);
 }
