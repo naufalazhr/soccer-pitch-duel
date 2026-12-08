@@ -1,79 +1,107 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays the real rules forward from a
-// fresh world for a fixed number of steps, steered by a simple autopilot (look ahead each way the
-// paddle could move, keep clear of blocks, chase the lowest coin when that is safe), so the frame
-// is what a short game really looks like and the same seed always gives the same frame.
-import { FIELD, PLAYER, STEP } from './config.js';
-import { EVENT_OVER, KIND_BLOCK } from './world.js';
+// The scenes behind ?shot=start|play|end. Each one resets the world, then plays the real rules
+// forward with a small autopilot, so a frame is a believable moment and the same call always
+// produces the same frame. The pilot chases the ball, dribbles toward the away goal and shoots
+// from inside the box; for full time it scores twice, then plays the ball back to concede one.
+import { MATCH_SECONDS, PITCH, SHOT, STEP } from './config.js';
+import { makeRng } from './random.js';
 import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 
-const START_SECONDS = 5;
-const PLAY_SECONDS = 26;
-const END_LIMIT_SECONDS = 600;
-/**
- * How far ahead, in seconds, the autopilot checks each way it could move: the play scene's pilot
- * looks well ahead and keeps all its lives; the end scene's looks only a moment ahead, so it is
- * caught out once the blocks speed up, as a hurried player is.
- */
-const HORIZON_PLAY = 0.7;
-const HORIZON_END = 0.25;
-const SAMPLE = 1 / 30;
-const DIRECTIONS = [0, -1, 1];
-/** Extra room, each side, it keeps between the paddle and a block. */
-const MARGIN = 10;
+const HUMAN = 1;
+const AWAY_GOAL = { x: PITCH.x + PITCH.width, y: PITCH.y + PITCH.height / 2 };
+const SHOOT_X = AWAY_GOAL.x - 120;
+const CENTRE_Y = AWAY_GOAL.y;
+const IDLE = { up: false, down: false, left: false, right: false, sprint: false, shootHeld: false, shootClicked: false, passClicked: false, mouse: { x: AWAY_GOAL.x, y: CENTRE_Y } };
+const clamp = (value, min, max) => (value < min ? min : value > max ? max : value);
 
-/** Seconds until moving in `direction` (-1, 0, 1) runs the paddle into a block; Infinity when it never does. */
-function timeToHit(state, direction, horizon) {
-  const player = state.player;
-  for (let t = SAMPLE; t <= horizon; t += SAMPLE) {
-    const x = Math.min(FIELD.width - player.width, Math.max(0, player.x + direction * PLAYER.speed * t));
-    for (let index = 0; index < state.items.length; index += 1) {
-      const item = state.items[index];
-      if (!item.active || item.kind !== KIND_BLOCK) continue;
-      const y = item.y + item.speed * t;
-      if (y + item.height > player.y && y < player.y + player.height && item.x < x + player.width + MARGIN && item.x + item.width > x - MARGIN) return t;
-    }
-  }
-  return Infinity;
+function seek(state, goalX, central) {
+  const player = state.players[HUMAN];
+  const ball = state.ball;
+  const gx = goalX - ball.x;
+  const gy = CENTRE_Y - ball.y;
+  const reach = Math.hypot(gx, gy) || 1;
+  const dirx = gx / reach;
+  const diry = gy / reach;
+  const toBall = Math.hypot(ball.x - player.x, ball.y - player.y);
+  const rx = player.x - ball.x;
+  const ry = player.y - ball.y;
+  const side = Math.sign(rx * diry - ry * dirx) || 1;
+  const along = rx * dirx + ry * diry;
+  const behind = { x: ball.x - dirx * 24, y: ball.y - diry * 24 };
+  let target;
+  if (toBall > 60) target = { x: ball.x, y: ball.y };
+  else if (along > -4) target = { x: behind.x - diry * side * 34, y: behind.y + dirx * side * 34 };
+  else target = behind;
+  if (central && ball.x > PITCH.x + PITCH.width * 0.55) target.y += (CENTRE_Y - target.y) * 0.25;
+  return { x: clamp(target.x, PITCH.x + 14, PITCH.x + PITCH.width - 14), y: clamp(target.y, PITCH.y + 14, PITCH.y + PITCH.height - 14), toBall };
 }
 
-/** Of the safe ways to move, the one toward the lowest coin (or the centre); else the one that is hit last. */
-function autopilot(state, horizon) {
-  const player = state.player;
-  let coin = null;
-  for (let index = 0; index < state.items.length; index += 1) {
-    const item = state.items[index];
-    if (item.active && item.kind !== KIND_BLOCK && (coin === null || item.y > coin.y)) coin = item;
-  }
-  const target = coin === null ? FIELD.width / 2 : coin.x + coin.width / 2;
-  const centre = player.x + player.width / 2;
-  const wanted = target > centre + 8 ? 1 : target < centre - 8 ? -1 : 0;
-  let best = wanted;
-  let bestTime = timeToHit(state, wanted, horizon);
-  for (let index = 0; index < DIRECTIONS.length && bestTime !== Infinity; index += 1) {
-    const time = timeToHit(state, DIRECTIONS[index], horizon);
-    if (time > bestTime) {
-      bestTime = time;
-      best = DIRECTIONS[index];
+function makePilot(state) {
+  let hold = 0;
+  return function pilot(phase) {
+    const player = state.players[HUMAN];
+    const ball = state.ball;
+    if (phase === 'idle') return { ...IDLE, mouse: { x: AWAY_GOAL.x, y: CENTRE_Y } };
+    const concede = phase === 'concede';
+    const target = seek(state, concede ? PITCH.x : AWAY_GOAL.x, !concede);
+    const canKick = target.toBall < SHOT.range + player.r + ball.r - 8;
+    const keeper = state.players.find((p) => p.team === (concede ? 'home' : 'away') && p.role === 'gk');
+    const side = keeper.y < CENTRE_Y ? 1 : -1;
+    const mouse = concede
+      ? { x: PITCH.x - 30, y: CENTRE_Y + side * PITCH.goalHeight * 0.42 }
+      : { x: AWAY_GOAL.x + 20, y: CENTRE_Y + side * PITCH.goalHeight * 0.25 };
+    let shootHeld = false;
+    let shootClicked = false;
+    if (canKick) {
+      const inRange = concede || player.x > SHOOT_X;
+      const urgent = !concede && ball.x < PITCH.x + PITCH.width * 0.28;
+      if (inRange || urgent) {
+        hold = Math.min(SHOT.charge, hold + STEP);
+        shootHeld = true;
+        if (hold >= SHOT.charge * (concede ? 0.4 : urgent && !inRange ? 0.25 : 0.6)) { shootClicked = true; hold = 0; }
+      }
     }
-  }
-  return best;
+    if (!shootHeld) hold = Math.max(0, hold - STEP * 2);
+    return {
+      up: target.y < player.y - 4, down: target.y > player.y + 4,
+      left: target.x < player.x - 4, right: target.x > player.x + 4,
+      sprint: concede ? target.toBall > 60 : target.toBall > 130, shootHeld, shootClicked, passClicked: false, mouse,
+    };
+  };
 }
 
-/**
- * Set `world` to the named scene (start, play or end; any other name is start) and return the
- * screen to draw over it and the best score to show.
- */
 export function stageShot(name, world) {
   world.reset();
+  const state = world.state;
   if (name !== 'play' && name !== 'end') {
-    for (let index = 0; index < START_SECONDS / STEP; index += 1) world.step(STEP, 0, true);
-    return { screen: SCREEN_TITLE, best: 0 };
+    for (let i = 0; i < 90; i += 1) world.step(STEP, IDLE);
+    return { screen: SCREEN_TITLE, message: null };
   }
-  const limit = name === 'end' ? END_LIMIT_SECONDS : PLAY_SECONDS;
-  const horizon = name === 'end' ? HORIZON_END : HORIZON_PLAY;
-  for (let index = 0; index < limit / STEP; index += 1) {
-    if (world.step(STEP, autopilot(world.state, horizon), false) & EVENT_OVER) break;
+  const pilot = makePilot(state);
+  if (name === 'play') {
+    const cap = 30 + makeRng(world.seed)() * 5;
+    let message = null;
+    for (let i = 0; i < 40 / STEP; i += 1) {
+      world.step(STEP, pilot('attack'));
+      if (state.t >= 20) {
+        const fresh = state.events.filter((event) => state.t - event.t < 1e-9);
+        const goal = fresh.find((event) => event.type === 'goal' && event.team === 'home');
+        const shot = fresh.find((event) => event.type === 'shot' && event.team === 'home');
+        if (goal) { message = { text: 'GOAL!', team: 'home', t: goal.t, type: 'goal' }; break; }
+        if (shot && state.players[HUMAN].x > SHOOT_X) {
+          const save = fresh.find((event) => event.type === 'save' && event.team === 'away');
+          message = save ? { text: 'SAVE!', team: 'away', t: save.t, type: 'save' } : { text: 'SHOT!', team: 'home', t: shot.t, type: 'shot' };
+          break;
+        }
+      }
+      if (state.t >= cap) break;
+    }
+    return { screen: SCREEN_PLAY, message };
   }
-  const over = world.state.lives === 0;
-  return { screen: over ? SCREEN_OVER : SCREEN_PLAY, best: world.state.score };
+  let phase = 'attack';
+  for (let i = 0; i < (MATCH_SECONDS + 10) / STEP && !state.over; i += 1) {
+    if (phase === 'attack' && state.score.home >= 2) phase = state.score.away >= 1 ? 'idle' : 'concede';
+    else if (phase === 'concede' && state.score.away >= 1) phase = 'idle';
+    world.step(STEP, pilot(phase));
+  }
+  return { screen: SCREEN_OVER, message: null };
 }

@@ -1,134 +1,115 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s steps
-// (several in a slow frame, none in a fast one), and the renderer paints what is there. The game
-// moves between four screens: title, play, paused and game over.
-//
-// ?seed=N fixes the falling pattern. ?shot=start|play|end (with &seed=N) stages that scene
-// instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, LIVES, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld, EVENT_HIT, EVENT_OVER } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// Boot and the one loop: input is read every frame, the world advances in fixed 1/120 s steps
+// (at most eight in a slow frame), then the renderer paints. ?shot=start|play|end stages one scene
+// instead of looping and sets window.__gameReady; the world owns its own fixed seed.
+import { FIELD } from './config.js';
+import { createWorld } from './world.js';
+import { createInput } from './input.js';
+import { draw, SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 import { stageShot } from './shots.js';
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
-const MAX_FRAME = 0.25;
+const FIXED_STEP = 1 / 120;
+const MAX_STEPS = 8;
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(FIELD.width * dpr);
+  canvas.height = Math.round(FIELD.height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const scale = Math.min(window.innerWidth / FIELD.width, window.innerHeight / FIELD.height);
+  const width = Math.floor(FIELD.width * scale);
+  const height = Math.floor(FIELD.height * scale);
+  Object.assign(canvas.style, {
+    position: 'fixed',
+    width: `${width}px`,
+    height: `${height}px`,
+    left: `${Math.floor((window.innerWidth - width) / 2)}px`,
+    top: `${Math.floor((window.innerHeight - height) / 2)}px`,
+    right: 'auto',
+    bottom: 'auto',
+  });
+  if (window.__gameReady) paint();
+}
+window.addEventListener('resize', resize);
+resize();
 
 const params = new URLSearchParams(window.location.search);
 const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const seed = Number.parseInt(params.get('seed') ?? '', 10);
+void seed;
 
-const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
+const world = createWorld();
+const input = createInput(canvas);
+const ui = { screen: SCREEN_TITLE, message: null, pointer: input.state.pointer };
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
-  }
+function paint() {
+  draw(ctx, world, ui);
+  if (!window.__gameReady) window.__gameReady = true;
 }
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
-  }
-}
-
-function runShot(name) {
-  const scene = stageShot(name, world);
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
-
-function runGame() {
-  const input = createInput(canvas);
+if (shot) {
+  const scene = stageShot(shot, world);
+  ui.screen = scene.screen;
+  ui.message = scene.message;
+  paint();
+} else {
   let screen = SCREEN_TITLE;
-  let best = readBest();
   let accumulator = 0;
   let last = performance.now();
+  let wasSpace = false;
+  let wasR = false;
 
-  // Screen readers (and anyone watching the page's text) hear the screen changes and each hit.
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function startGame() {
+  function start() {
     world.reset();
+    input.state.consumeClicks();
     accumulator = 0;
     screen = SCREEN_PLAY;
-    announce(`Playing. ${LIVES} lives.`);
-  }
-
-  function endGame() {
-    screen = SCREEN_OVER;
-    if (world.state.score > best) {
-      best = world.state.score;
-      saveBest(best);
-    }
-    announce(`Game over. Score ${world.state.score}. Best ${best}.`);
-  }
-
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
-    else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
-      screen = SCREEN_PLAY;
-      announce('Playing.');
-    }
-  }
-
-  function step() {
-    if (screen === SCREEN_TITLE) {
-      world.step(STEP, 0, true);
-      return;
-    }
-    const events = world.step(STEP, input.direction(), false);
-    if (events & EVENT_OVER) endGame();
-    else if (events & EVENT_HIT) announce(world.state.lives === 1 ? 'Hit. 1 life left.' : `Hit. ${world.state.lives} lives left.`);
+    ui.screen = screen;
+    ui.message = null;
   }
 
   function frame(now) {
     requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    accumulator += Math.min((now - last) / 1000, 0.25);
     last = now;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
+
+    const keys = input.state.keys;
+    const space = keys.has('space');
+    const restart = keys.has('keyr');
+    if (screen === SCREEN_TITLE && space && !wasSpace) start();
+    else if (screen === SCREEN_OVER && restart && !wasR) start();
+    wasSpace = space;
+    wasR = restart;
+
+    if (screen === SCREEN_PLAY) {
+      const clicks = accumulator >= FIXED_STEP
+        ? input.state.consumeClicks()
+        : { shootClicked: false, passClicked: false };
+      let steps = 0;
+      while (accumulator >= FIXED_STEP && steps < MAX_STEPS) {
+        world.step(FIXED_STEP, {
+          up: keys.has('keyw') || keys.has('arrowup'),
+          down: keys.has('keys') || keys.has('arrowdown'),
+          left: keys.has('keya') || keys.has('arrowleft'),
+          right: keys.has('keyd') || keys.has('arrowright'),
+          sprint: keys.has('shiftleft') || keys.has('shiftright'),
+          shootHeld: input.state.pointer.down,
+          shootClicked: clicks.shootClicked && steps === 0,
+          passClicked: clicks.passClicked && steps === 0,
+          mouse: { x: input.state.pointer.x, y: input.state.pointer.y },
+        });
+        accumulator -= FIXED_STEP;
+        steps += 1;
+        if (world.state.over) break;
       }
+      if (world.state.over) { screen = SCREEN_OVER; ui.screen = screen; }
     } else {
       accumulator = 0;
+      input.state.consumeClicks();
     }
-    renderer.draw(world.state, screen, best);
+    paint();
   }
-
-  // Leaving the tab pauses a running game rather than letting blocks fall unseen.
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    }
-  });
-
-  announce('Block Dodger. Press Space or click to start.');
   requestAnimationFrame(frame);
 }
-
-if (shot) runShot(shot);
-else runGame();

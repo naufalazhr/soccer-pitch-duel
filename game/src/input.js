@@ -1,53 +1,77 @@
-// Keyboard and pointer input. Held keys give a steering direction; one-shot presses (start or
-// restart, pause) are queued as bit flags and taken once by the loop, so a press between two
-// frames is never lost and never counted twice.
+// Keyboard and mouse input for a CSS-scaled canvas. Held keys live in a Set of lowercase
+// event codes; the pointer is stored in 1280x720 logical coordinates. Edge-triggered clicks sit
+// in pressMemory until the loop calls state.consumeClicks(), so a press is never lost or doubled.
+import { FIELD } from './config.js';
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
+const PREVENT = new Set(['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'space']);
 
-const LEFT = new Set(['ArrowLeft', 'KeyA']);
-const RIGHT = new Set(['ArrowRight', 'KeyD']);
-const CONFIRM = new Set(['Space', 'Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
+export function createInput(canvas) {
+  const state = {
+    keys: new Set(),
+    pointer: { x: FIELD.width / 2, y: FIELD.height / 2, inside: false, down: false },
+    pressMemory: { shootClicked: false, passClicked: false },
+    consumeClicks() {
+      const clicks = { shootClicked: this.pressMemory.shootClicked, passClicked: this.pressMemory.passClicked };
+      this.pressMemory.shootClicked = false;
+      this.pressMemory.passClicked = false;
+      return clicks;
+    },
+  };
 
-export function createInput(target) {
-  let left = false;
-  let right = false;
-  let actions = 0;
+  function track(event) {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+    state.pointer.x = ((event.clientX - rect.left) / rect.width) * FIELD.width;
+    state.pointer.y = ((event.clientY - rect.top) / rect.height) * FIELD.height;
+    state.pointer.inside = event.clientX >= rect.left && event.clientX <= rect.right
+      && event.clientY >= rect.top && event.clientY <= rect.bottom;
+  }
 
-  window.addEventListener('keydown', (event) => {
-    if (LEFT.has(event.code)) left = true;
-    else if (RIGHT.has(event.code)) right = true;
-    else if (CONFIRM.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_CONFIRM;
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else return;
+  function onKeyDown(event) {
+    const code = event.code.toLowerCase();
+    state.keys.add(code);
+    if (code === 'space' && !event.repeat) state.pressMemory.passClicked = true;
+    if (PREVENT.has(code)) event.preventDefault();
+  }
+  function onKeyUp(event) {
+    state.keys.delete(event.code.toLowerCase());
+  }
+  function onBlur() {
+    state.keys.clear();
+    state.pointer.down = false;
+    state.pressMemory.shootClicked = false;
+    state.pressMemory.passClicked = false;
+  }
+  function onMove(event) {
+    track(event);
+  }
+  function onPointerDown(event) {
+    track(event);
+    state.pointer.down = true;
     event.preventDefault();
-  });
-  window.addEventListener('keyup', (event) => {
-    if (LEFT.has(event.code)) left = false;
-    else if (RIGHT.has(event.code)) right = false;
-  });
-  // A key released while the tab is hidden never sends keyup: let go of everything on blur.
-  window.addEventListener('blur', () => {
-    left = false;
-    right = false;
-  });
-  target.addEventListener('pointerdown', () => {
-    actions |= ACTION_CONFIRM;
-  });
+  }
+  function onPointerUp(event) {
+    track(event);
+    if (state.pointer.down) state.pressMemory.shootClicked = true;
+    state.pointer.down = false;
+  }
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', onBlur);
+  canvas.addEventListener('pointermove', onMove);
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointerup', onPointerUp);
 
   return {
-    /** -1 for left, 1 for right, 0 for neither or both. */
-    direction() {
-      return (right ? 1 : 0) - (left ? 1 : 0);
-    },
-    /** The one-shot presses since the last call, as ACTION_* flags. */
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
+    state,
+    dispose() {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointerup', onPointerUp);
     },
   };
 }
