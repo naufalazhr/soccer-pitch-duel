@@ -1,61 +1,69 @@
-// Every tuning number and colour in one place. The playfield is a fixed 1280x720 logical area;
-// the renderer scales it to the window, so no rule below depends on the screen size.
+export const FIELD = { width: 1280, height: 720 };
 
-export const FIELD = { width: 1280, height: 720, groundY: 664 };
-
-/** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
 export const STEP = 1 / 60;
 
+const MARGIN_X = 64;
+const MARGIN_Y = 44;
+
+export const PITCH = {
+  x: MARGIN_X,
+  y: MARGIN_Y,
+  width: FIELD.width - MARGIN_X * 2,
+  height: FIELD.height - MARGIN_Y * 2,
+  marginX: MARGIN_X,
+  marginY: MARGIN_Y,
+  goalHeight: 160,
+};
+
+export const BALL = {
+  radius: 10,
+  friction: 1.35,
+  dribble: 170,
+  maxSpeed: 900,
+};
+
 export const PLAYER = {
-  width: 72,
-  height: 24,
-  speed: 560,
-  invulnerable: 1.5,
+  radius: 16,
+  speed: 220,
+  sprintSpeed: 300,
+  accel: 1900,
+  aiSpeed: 185,
 };
 
-export const LIVES = 3;
-
-export const BLOCK = {
-  minWidth: 40,
-  maxWidth: 110,
-  height: 36,
-  speed: 240,
-  speedPerLevel: 30,
-  speedJitter: 90,
-  interval: 0.55,
-  intervalScale: 0.88,
-  minInterval: 0.14,
-  dodgePoints: 1,
+export const SHOT = {
+  min: 420,
+  max: 900,
+  range: 34,
+  charge: 0.9,
 };
 
-export const COIN = {
-  size: 24,
-  speed: 190,
-  speedPerLevel: 14,
-  interval: 1.4,
-  intervalJitter: 0.8,
-  points: 10,
+export const MATCH_SECONDS = 90;
+
+export const TEAMS = {
+  home: {
+    name: 'NORTHPORT',
+    shirt: '#1c4fd8',
+    trim: '#0b1e4a',
+    numbers: [1, 9, 4, 5, 8],
+    dir: 1,
+  },
+  away: {
+    name: 'RIVERSIDE',
+    shirt: '#d8293b',
+    trim: '#4a0b12',
+    numbers: [1, 10, 3, 6, 7],
+    dir: -1,
+  },
 };
 
-/** Seconds of play per level, and the last level: speeds and spawn rates stop growing there. */
-export const LEVEL = { seconds: 12, max: 12 };
-
-/** How many falling things can exist at once; the pool is allocated once, at boot. */
-export const POOL_SIZE = 64;
-
-export const PALETTE = {
-  backdrop: '#11141b',
-  sky: '#1b1f2a',
-  ground: '#2a3040',
-  player: '#4fc3f7',
-  block: '#e5534b',
-  coin: '#f2c94c',
-  panel: '#252b38',
-  text: '#eef1f5',
-  muted: '#8b93a3',
+export const COLORS = {
+  grass: '#2f8f4e',
+  grassDark: '#257a40',
+  line: '#e8f3ea',
+  ui: '#f5f8ff',
+  uiMuted: '#aab6d4',
+  panel: '#10182c',
+  ball: '#f8f8f2',
 };
 
 export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-
-/** Where the best score is kept between visits (this browser only). */
-export const BEST_KEY = 'block-dodger.best';
